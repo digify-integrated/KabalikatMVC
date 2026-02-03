@@ -1,0 +1,21 @@
+{
+  "name": "kabalkitatph/kabalikatph-saas",
+  "description": "Custom PHP MVC framework inspired by Laravel (without Laravel).",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": "^8.2"
+  },
+  "autoload": {
+    "psr-4": {
+      "App\\": "app/"
+    },
+    "files": [
+      "app/Support/helpers.php"
+    ]
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  }
+}

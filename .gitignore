@@ -1,0 +1,5 @@
+/vendor/
+/storage/logs/*
+/storage/framework/cache/*
+/storage/framework/sessions/*
+.env

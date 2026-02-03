@@ -1,0 +1,299 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+/**
+ * -------------------------------------------------------------------------
+ * Artisan (CLI) Entry Point
+ * -------------------------------------------------------------------------
+ *
+ * Purpose (in simple terms):
+ * This file lets you run framework tasks from the command line, like:
+ *   - generating the APP_KEY
+ *   - creating migration files
+ *   - running migrations
+ *   - rolling back migrations
+ *
+ * Similar to Laravel's artisan tool, but intentionally lightweight.
+ *
+ * Example commands:
+ *   php artisan list
+ *   php artisan key:generate --force
+ *   php artisan make:migration create_users_table
+ *   php artisan migrate
+ *   php artisan migrate:rollback --step=1
+ */
+
+require __DIR__ . '/vendor/autoload.php';
+
+/** @var \App\Foundation\Application $app */
+$app = require __DIR__ . '/bootstrap/app.php';
+
+function out(string $line = ''): void { fwrite(STDOUT, $line . PHP_EOL); }
+function err(string $line = ''): void { fwrite(STDERR, $line . PHP_EOL); }
+
+/**
+ * Small utility for reading and updating a .env file.
+ *
+ * Non-programmer explanation:
+ * A ".env" file is a simple text file that stores settings like:
+ *   APP_ENV=local
+ *   DB_HOST=127.0.0.1
+ *   APP_KEY=base64:...
+ *
+ * This class updates values safely without deleting the other settings.
+ */
+final class EnvEditor
+{
+    private string $path;
+
+    public function __construct(string $path)
+    {
+        $this->path = $path;
+    }
+
+    public function exists(): bool
+    {
+        return is_file($this->path);
+    }
+
+    public function get(string $key): ?string
+    {
+        if (!is_file($this->path)) {
+            return null;
+        }
+
+        $contents = file_get_contents($this->path);
+        if ($contents === false) {
+            return null;
+        }
+
+        $pattern = '/^' . preg_quote($key, '/') . '\s*=\s*(.*)$/m';
+        if (preg_match($pattern, $contents, $m) === 1) {
+            $raw = trim((string) $m[1]);
+            return $this->stripQuotes($raw);
+        }
+
+        return null;
+    }
+
+    public function set(string $key, string $value): void
+    {
+        $line = $key . '=' . $this->quoteIfNeeded($value);
+
+        // Create new file if it does not exist
+        if (!is_file($this->path)) {
+            $ok = file_put_contents($this->path, $line . PHP_EOL, LOCK_EX);
+            if ($ok === false) {
+                throw new RuntimeException("Unable to write .env file: {$this->path}");
+            }
+            return;
+        }
+
+        $contents = file_get_contents($this->path);
+        if ($contents === false) {
+            throw new RuntimeException("Unable to read .env file: {$this->path}");
+        }
+
+        // Replace existing key if present, otherwise append
+        $pattern = '/^' . preg_quote($key, '/') . '\s*=\s*.*$/m';
+
+        if (preg_match($pattern, $contents) === 1) {
+            $contents = preg_replace($pattern, $line, $contents);
+            if (!is_string($contents)) {
+                throw new RuntimeException("Unable to update .env key: {$key}");
+            }
+        } else {
+            if ($contents !== '' && !str_ends_with($contents, "\n")) {
+                $contents .= PHP_EOL;
+            }
+            $contents .= $line . PHP_EOL;
+        }
+
+        $ok = file_put_contents($this->path, $contents, LOCK_EX);
+        if ($ok === false) {
+            throw new RuntimeException("Unable to write .env file: {$this->path}");
+        }
+    }
+
+    private function quoteIfNeeded(string $value): string
+    {
+        // If empty, represent as empty quoted string
+        if ($value === '') {
+            return '""';
+        }
+
+        // Quote if it contains spaces or characters that commonly break .env parsing
+        if (preg_match('/\s|#|=|"/', $value) === 1) {
+            $escaped = str_replace('"', '\\"', $value);
+            return '"' . $escaped . '"';
+        }
+
+        return $value;
+    }
+
+    private function stripQuotes(string $value): string
+    {
+        $value = trim($value);
+
+        if ($value === '') {
+            return '';
+        }
+
+        // Remove "..."
+        if (str_starts_with($value, '"') && str_ends_with($value, '"') && strlen($value) >= 2) {
+            $inner = substr($value, 1, -1);
+            return str_replace('\\"', '"', $inner);
+        }
+
+        // Remove '...'
+        if (str_starts_with($value, "'") && str_ends_with($value, "'") && strlen($value) >= 2) {
+            return substr($value, 1, -1);
+        }
+
+        return $value;
+    }
+}
+
+/**
+ * Print help / usage information.
+ */
+function printHelp(): void
+{
+    out('Available commands:');
+    out('  php artisan list');
+    out('  php artisan key:generate [--force]');
+    out('  php artisan make:migration <name>');
+    out('  php artisan migrate');
+    out('  php artisan migrate:rollback [--step=N]');
+}
+
+/**
+ * Parse option like --step=1
+ */
+function optionValue(array $args, string $name): ?string
+{
+    $prefix = '--' . $name . '=';
+    foreach ($args as $a) {
+        if (str_starts_with($a, $prefix)) {
+            return substr($a, strlen($prefix));
+        }
+    }
+    return null;
+}
+
+// --------------------------
+// Command routing
+// --------------------------
+
+$args = $argv;
+array_shift($args);
+
+$command = $args[0] ?? 'list';
+
+try {
+    switch ($command) {
+        case 'list':
+        case '--help':
+        case '-h':
+        case 'help':
+            printHelp();
+            exit(0);
+
+        case 'key:generate': {
+            $force = in_array('--force', $args, true);
+
+            $envPath = __DIR__ . '/.env';
+            $env = new EnvEditor($envPath);
+
+            $current = $env->get('APP_KEY');
+            if (!$force && is_string($current) && trim($current) !== '') {
+                err('APP_KEY already exists. Use --force to overwrite.');
+                exit(1);
+            }
+
+            // Strong key: 32 random bytes encoded as base64 (Laravel-style)
+            $key = 'base64:' . base64_encode(random_bytes(32));
+            $env->set('APP_KEY', $key);
+
+            out('Application key set successfully.');
+
+            // Security note:
+            // Printing the key is convenient locally, but in shared terminals/logs it may be undesirable.
+            // We keep it for now because you are still in framework development.
+            out('APP_KEY=' . $key);
+
+            exit(0);
+        }
+
+        case 'make:migration': {
+            $name = $args[1] ?? '';
+            if (trim($name) === '') {
+                err('Usage: php artisan make:migration <name>');
+                exit(1);
+            }
+
+            /** @var \App\Database\Migrations\MigrationCreator $creator */
+            $creator = $app->make(\App\Database\Migrations\MigrationCreator::class);
+
+            $path = $creator->create($name);
+
+            out("Created Migration: {$path}");
+            exit(0);
+        }
+
+        case 'migrate': {
+            /** @var \App\Database\Migrations\Migrator $migrator */
+            $migrator = $app->make(\App\Database\Migrations\Migrator::class);
+
+            $result = $migrator->migrate();
+
+            if (($result['ran'] ?? []) === []) {
+                out('Nothing to migrate.');
+            } else {
+                out('Migrated:');
+                foreach ($result['ran'] as $m) {
+                    out("  - {$m}");
+                }
+            }
+
+            exit(0);
+        }
+
+        case 'migrate:rollback': {
+            $stepRaw = optionValue($args, 'step');
+            $step = null;
+
+            if ($stepRaw !== null) {
+                $stepVal = (int) $stepRaw;
+                $step = $stepVal > 0 ? $stepVal : null;
+            }
+
+            /** @var \App\Database\Migrations\Migrator $migrator */
+            $migrator = $app->make(\App\Database\Migrations\Migrator::class);
+
+            $rolled = $migrator->rollback($step);
+
+            if ($rolled === []) {
+                out('Nothing to rollback.');
+            } else {
+                out('Rolled back:');
+                foreach ($rolled as $m) {
+                    out("  - {$m}");
+                }
+            }
+
+            exit(0);
+        }
+
+        default:
+            err("Unknown command: {$command}");
+            err('');
+            printHelp();
+            exit(1);
+    }
+} catch (Throwable $e) {
+    err('Error: ' . $e->getMessage());
+    err('File: ' . $e->getFile() . ':' . $e->getLine());
+    exit(1);
+}
